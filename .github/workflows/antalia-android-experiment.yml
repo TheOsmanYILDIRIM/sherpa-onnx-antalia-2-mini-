@@ -14,6 +14,36 @@ permissions:
   actions: read
 
 jobs:
+  pocket-model-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download and verify the published Turkish Pocket TTS INT8 archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --retry-all-errors --max-time 300 \
+            https://huggingface.co/optimotion/suzi-voice-packs/resolve/main/pocket-tts-tr-v1.tar.gz \
+            -o "$RUNNER_TEMP/pocket-tts-tr-v1.tar.gz"
+          echo "ace851da355e01a6832244c2fe2ec182eb23517463b37f3551284f53fca513a3  $RUNNER_TEMP/pocket-tts-tr-v1.tar.gz" | sha256sum -c -
+          python3 - <<'PY'
+          import os, tarfile, pathlib, json
+          archive=pathlib.Path(os.environ["RUNNER_TEMP"])/"pocket-tts-tr-v1.tar.gz"
+          with tarfile.open(archive, "r:gz") as t:
+              members=t.getmembers()
+              assert members and len(members)<500
+              assert sum(m.size for m in members)<500_000_000
+              for m in members:
+                  p=pathlib.PurePosixPath(m.name)
+                  assert not p.is_absolute() and ".." not in p.parts
+                  assert m.isfile() or m.isdir(), m.name
+                  print(m.name, m.size)
+              assert any(m.name.endswith(".onnx") for m in members)
+              assert any(m.name.endswith("tokenizer.model") for m in members)
+              for m in members:
+                  if m.isfile() and m.size<100_000 and m.name.endswith((".json","ATTRIBUTION.txt")):
+                      print(m.name, t.extractfile(m).read().decode("utf-8"))
+          PY
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -170,8 +200,15 @@ jobs:
             SOURCE="standard"
           elif [[ -n "${ANDROID_KEYSTORE_B64:-}" ]]; then
             printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$KEYSTORE"
-            KEY_ALIAS="ci"
             STORE_PASS="android"
+            if keytool -list -keystore "$KEYSTORE" -storepass "$STORE_PASS" -alias ci >/dev/null 2>&1; then
+              KEY_ALIAS="ci"
+            elif keytool -list -keystore "$KEYSTORE" -storepass "$STORE_PASS" -alias androiddebugkey >/dev/null 2>&1; then
+              KEY_ALIAS="androiddebugkey"
+            else
+              echo "::error::ANDROID_KEYSTORE_B64 does not contain ci or androiddebugkey."
+              exit 1
+            fi
             KEY_PASS="android"
             SOURCE="antalia"
           else
