@@ -1625,6 +1625,20 @@ public:
     void stream(const std::string& text, const std::string& voice, StreamCallback cb, int max_frames = 500);
     void stream(const std::string& text, const Tensor& voice, StreamCallback cb, int max_frames = 500);
     std::function<bool()> stop_requested;
+#ifndef __ANDROID__
+    std::vector<float> test_decode(const std::vector<float>& data, size_t batch) {
+        dec_runner_->reinit(); std::vector<float> pcm;
+        for(size_t at=0;at<data.size()/32;at+=batch){
+            size_t n=std::min(batch,data.size()/32-at); int64_t shape[]={1,int64_t(n),32};
+            std::vector<Ort::Value> input;
+            input.push_back(Ort::Value::CreateTensor<float>(dec_runner_->mem(),const_cast<float*>(data.data()+at*32),n*32,shape,3));
+            auto out=dec_runner_->run(input);size_t count=out[0].GetTensorTypeAndShapeInfo().GetElementCount();
+            if(count!=n*1920)throw std::runtime_error("Decoder test size mismatch");
+            const float* p=out[0].GetTensorData<float>();pcm.insert(pcm.end(),p,p+count);
+        }
+        return pcm;
+    }
+#endif
     const Config& config() const { return cfg_; }
     
     double warmup() {
@@ -2099,7 +2113,9 @@ void PocketTTS::stream(const std::string& text, const Tensor& voice, StreamCallb
         std::deque<Tensor> queue;
         bool gen_done = false;
         bool aborted = false;
-        
+        // Buffer each bounded text chunk before sending any PCM to the player.
+        std::vector<float> phrase;
+        phrase.reserve(size_t(effective_max_frames)*1920 + pause_samples);
         std::exception_ptr producer_error;
         std::thread gen_thread([&](){
             try{
@@ -2114,10 +2130,9 @@ void PocketTTS::stream(const std::string& text, const Tensor& voice, StreamCallb
         });
         std::exception_ptr decoder_error;
         try{
-            bool first=true;
             while(true){
                 if(stop_requested&&stop_requested()){std::lock_guard<std::mutex> lock(mtx);aborted=true;break;}
-                const int want=first?1:3;std::vector<Tensor> batch;
+                const int want=12;std::vector<Tensor> batch;
                 {std::unique_lock<std::mutex> lock(mtx);
                  cv.wait_for(lock,std::chrono::milliseconds(30),[&]{return (int)queue.size()>=want||gen_done;});
                  if(queue.empty()&&gen_done)break;
@@ -2128,15 +2143,22 @@ void PocketTTS::stream(const std::string& text, const Tensor& voice, StreamCallb
                 auto lat=Tensor::concat(batch,1);std::vector<Ort::Value> inputs;
                 inputs.push_back(Ort::Value::CreateTensor<float>(dec_runner_->mem(),lat.ptr(),lat.numel(),lat.shape.data(),lat.shape.size()));
                 auto outputs=dec_runner_->run(inputs);
-                if(!cb(outputs[0].GetTensorData<float>(),outputs[0].GetTensorTypeAndShapeInfo().GetElementCount())){std::lock_guard<std::mutex> lock(mtx);aborted=true;break;}
-                first=false;
+                auto* pcm=outputs[0].GetTensorData<float>();
+                const size_t count=outputs[0].GetTensorTypeAndShapeInfo().GetElementCount();
+                if(count!=size_t(lat.shape[1])*1920) throw std::runtime_error("Pocket decoder sample count mismatch");
+                for(size_t i=0;i<count;++i) if(!std::isfinite(pcm[i])) throw std::runtime_error("Nonfinite Pocket PCM");
+                phrase.insert(phrase.end(),pcm,pcm+count);
             }
         }catch(...){decoder_error=std::current_exception();std::lock_guard<std::mutex> lock(mtx);aborted=true;}
         cv.notify_all();gen_thread.join();
         if(decoder_error)std::rethrow_exception(decoder_error);
         if(producer_error)std::rethrow_exception(producer_error);
-        if (aborted) return;
-        if (chunks[si].sentence_end && !silence.empty() && !cb(silence.data(), silence.size())) return;
+        if (aborted || (stop_requested && stop_requested())) return;
+        // Fade only at actual text chunk edges, never inside a word.
+        const size_t fade=std::min<size_t>(120,phrase.size()/2);
+        for(size_t i=0;i<fade;++i){float gain=float(i)/float(fade);phrase[i]*=gain;phrase[phrase.size()-1-i]*=gain;}
+        if(chunks[si].sentence_end) phrase.insert(phrase.end(),silence.begin(),silence.end());
+        if(!phrase.empty() && !cb(phrase.data(),phrase.size())) return;
     }
 }
 

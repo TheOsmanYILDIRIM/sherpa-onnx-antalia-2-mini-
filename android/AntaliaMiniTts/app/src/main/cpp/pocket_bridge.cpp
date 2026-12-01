@@ -53,11 +53,18 @@ int main(int argc,char** argv){
     if(argc!=2)return 2;
     try{
         auto t=make_engine(argv[1],4);
+        std::vector<float> latent(24*32);for(size_t i=0;i<latent.size();++i)latent[i]=.4f*std::sin(float(i)*.123f);
+        auto whole=t->test_decode(latent,24),split=t->test_decode(latent,12);
+        double error=0,signal=0;float peak_error=0;
+        for(size_t i=0;i<whole.size();++i){if(!std::isfinite(whole[i])||!std::isfinite(split[i]))return 5;double d=whole[i]-split[i];error+=d*d;signal+=whole[i]*whole[i];peak_error=std::max(peak_error,float(std::abs(d)));}
+        double relative=std::sqrt(error/std::max(signal,1e-10));
+        std::cout<<"Pocket decoder relative RMS="<<relative<<" peak diff="<<peak_error<<"\n";
+        if(relative>.03||peak_error>.05f)return 5;
         for(const char* voice:{"male_1.wav","male_1.wav","female_2.wav"}){
-            size_t count=0;double energy=0;float peak=0;
-            t->stream("Merhaba, bugün deniz oldukça sakin görünüyor.",voice,[&](const float* a,size_t n){for(size_t i=0;i<n;++i){if(!std::isfinite(a[i]))throw std::runtime_error("Nonfinite PCM");peak=std::max(peak,std::abs(a[i]));energy+=a[i]*a[i];}count+=n;return true;});
+            size_t count=0;size_t packets=0;double energy=0;float peak=0;
+            t->stream("Merhaba, bugün deniz oldukça sakin görünüyor.",voice,[&](const float* a,size_t n){for(size_t i=0;i<n;++i){if(!std::isfinite(a[i]))throw std::runtime_error("Nonfinite PCM");peak=std::max(peak,std::abs(a[i]));energy+=a[i]*a[i];}count+=n;++packets;return true;});
             std::cout<<"Pocket PCM "<<voice<<": "<<count<<" peak="<<peak<<" energy="<<energy<<"\n";
-            if(count<4800||count>24000*60||peak<.0001f||energy<.0001)return 3;
+            if(count<4800||count>24000*60||peak<.0001f||energy<.0001||packets!=1)return 3;
         }
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 4;}

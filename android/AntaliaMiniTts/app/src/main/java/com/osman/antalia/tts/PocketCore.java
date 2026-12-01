@@ -70,8 +70,34 @@ final class PocketCore {
         if(stop.get()||text.trim().isEmpty())return;
         long start=SystemClock.elapsedRealtime();prepare(threads);if(stop.get())return;
         long[] frames={0};
-        String error=nativeSpeak(handle,text.trim().getBytes(java.nio.charset.StandardCharsets.UTF_8),id+".wav",speed,pitch,stop,audio->{if(stop.get())return false;frames[0]+=audio.length;return sink.deliver(audio);});
-        if(!stop.get()&&error!=null)throw new IOException(error);
+        // A bounded queue lets the next complete phrase synthesize during playback.
+        java.util.concurrent.ArrayBlockingQueue<float[]> queue=new java.util.concurrent.ArrayBlockingQueue<>(4);
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure=new java.util.concurrent.atomic.AtomicReference<>();
+        AtomicBoolean done=new AtomicBoolean(false), localStop=new AtomicBoolean(false);
+        Thread producer=new Thread(()->{
+            try {
+                String error=nativeSpeak(handle,text.trim().getBytes(java.nio.charset.StandardCharsets.UTF_8),id+".wav",speed,pitch,localStop,audio->{
+                    try {while(!stop.get()&&!localStop.get()){if(queue.offer(audio,50,java.util.concurrent.TimeUnit.MILLISECONDS))return true;}}
+                    catch(InterruptedException e){Thread.currentThread().interrupt();}
+                    localStop.set(true);return false;
+                });
+                if(error!=null&&!localStop.get())failure.set(new IOException(error));
+            }catch(Throwable e){failure.set(e);}finally{done.set(true);}
+        },"pocket-pcm-producer");
+        producer.start();
+        try {
+            while(!stop.get()&&(!done.get()||!queue.isEmpty())){
+                float[] audio=queue.poll(50,java.util.concurrent.TimeUnit.MILLISECONDS);
+                if(audio==null)continue;
+                if(!sink.deliver(audio)){localStop.set(true);break;}
+                frames[0]+=audio.length;
+            }
+        } finally {
+            localStop.set(true);queue.clear();
+            boolean interrupted=false;while(producer.isAlive()){try{producer.join();}catch(InterruptedException e){interrupted=true;}}
+            if(interrupted)Thread.currentThread().interrupt();
+        }
+        if(!stop.get()&&failure.get()!=null)throw new IOException("Pocket synthesis failed",failure.get());
         if(!stop.get()&&frames[0]==0)throw new IOException("Pocket produced no PCM");
         profile="pocket frames="+frames[0]+" elapsedMs="+(SystemClock.elapsedRealtime()-start);
     }

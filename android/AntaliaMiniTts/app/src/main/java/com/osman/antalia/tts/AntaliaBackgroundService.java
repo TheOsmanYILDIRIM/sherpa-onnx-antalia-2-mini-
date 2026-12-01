@@ -217,12 +217,12 @@ public final class AntaliaBackgroundService extends Service {
         }
         return pcm;
     }
-    private static AudioTrack newTrack(int sampleRate, float playbackPitch) {
+    private static AudioTrack newTrack(int sampleRate, float playbackPitch, boolean delayed) {
         int min = AudioTrack.getMinBufferSize(sampleRate,
             AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
         AudioTrack out = new AudioTrack(AudioManager.STREAM_MUSIC, sampleRate,
             AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
-            Math.max(16384, min), AudioTrack.MODE_STREAM);
+            Math.max(delayed ? sampleRate*2 : 16384, min), AudioTrack.MODE_STREAM);
         if (out.getState() != AudioTrack.STATE_INITIALIZED) {
             out.release();
             throw new IllegalStateException("AudioTrack initialization failed");
@@ -230,7 +230,7 @@ public final class AntaliaBackgroundService extends Service {
         if (Math.abs(playbackPitch - 1f) > .001f) {
             out.setPlaybackParams(new PlaybackParams().setSpeed(1f).setPitch(playbackPitch));
         }
-        out.play();
+        if(!delayed)out.play();
         return out;
     }
     private void cancelCurrent() {
@@ -260,13 +260,25 @@ public final class AntaliaBackgroundService extends Service {
             try {
                 // Clarvia has native pitch control. Antalia has no pitch input, so its
                 // in-app preview uses AudioTrack's real-time pitch control.
-                out = newTrack(sampleRate, (useClarvia || usePocket) ? 1f : pitch);
+                out = newTrack(sampleRate, (useClarvia || usePocket) ? 1f : pitch, usePocket);
                 track = out;
                 final AudioTrack output = out;
+                final long[] writtenFrames={0};
+                final boolean[] started={!usePocket};
                 ClarviaCore.AudioSink clarviaSink = audio -> {
                     if (token.get()) return false;
                     byte[] bytes = pcm16(audio);
                     int at = 0;
+                    if(!started[0]){
+                        int prefill=Math.min(bytes.length,output.getBufferSizeInFrames()*2);
+                        while(at<prefill&&!token.get()){
+                            int n=output.write(bytes,at,prefill-at,AudioTrack.WRITE_NON_BLOCKING);
+                            if(n<0)return false;if(n==0)break;at+=n;
+                        }
+                        writtenFrames[0]+=at/2;
+                        if(token.get())return false;
+                        output.play();started[0]=true;
+                    }
                     while (at < bytes.length && !token.get()) {
                         int count = Math.min(16384, bytes.length - at);
                         int wrote = output.write(bytes, at, count);
@@ -275,12 +287,15 @@ public final class AntaliaBackgroundService extends Service {
                                 "requested=" + count + " wrote=" + wrote + " voice=" + voice);
                             return false;
                         }
-                        at += wrote;
+                        at += wrote;writtenFrames[0]+=wrote/2;
                     }
                     return !token.get();
                 };
                 if (usePocket) {
                     PocketCore.shared(this).speak(speech,voice,1f,pitch,threads,token,clarviaSink::deliver);
+                    long deadline=android.os.SystemClock.elapsedRealtime()+3000;
+                    while(started[0]&&!token.get()&&Integer.toUnsignedLong(output.getPlaybackHeadPosition())<writtenFrames[0]&&android.os.SystemClock.elapsedRealtime()<deadline)Thread.sleep(20);
+                    AntaliaDiagnostics.event(this,"pocket_playback","underruns="+output.getUnderrunCount()+" frames="+writtenFrames[0]);
                 } else if (useClarvia) {
                     ClarviaCore.shared(this).speak(speech, voice, 1f,
                         TtsVoiceRegistry.pitchScaleToSemitones(pitch), 1f, threads, token, clarviaSink);
