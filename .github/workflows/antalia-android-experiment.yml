@@ -68,9 +68,9 @@ jobs:
       - name: Download last verified background TTS APK for pinned normalizer
         uses: actions/download-artifact@v4
         with:
-          name: antalia-mini-1.0.1-sherpa-fork-arm64-original-split
+          name: antalia-mini-clarvia-arm64-debug
           repository: TheOsmanYILDIRIM/sherpa-onnx-antalia-2-mini-
-          run-id: 42824178440
+          run-id: 45071722828
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/antalia-last-good
 
@@ -80,6 +80,7 @@ jobs:
           set -euo pipefail
           python3 -m pip install --disable-pip-version-check \
             'huggingface_hub==0.30.2' 'onnxruntime==1.21.0' 'numpy==1.26.4'
+          echo "fc9f1d578f62366e3221e46a236f44ed36af79d0e8d4898b4a14e852b5feb841  ${{ runner.temp }}/antalia-last-good/app-debug.apk" | sha256sum -c -
           python3 android/AntaliaMiniTts/prepare_models.py \
             "${{ runner.temp }}/antalia-onnx" \
             "android/AntaliaMiniTts/app/src/main/assets/antalia" \
