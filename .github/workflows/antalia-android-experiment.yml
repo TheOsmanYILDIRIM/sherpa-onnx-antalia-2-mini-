@@ -136,10 +136,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --location --retry 4 --retry-all-errors https://github.com/microsoft/onnxruntime/releases/download/v1.21.0/onnxruntime-linux-x64-1.21.0.tgz -o "$RUNNER_TEMP/ort-linux.tgz"
-          tar -xzf "$RUNNER_TEMP/ort-linux.tgz" -C "$RUNNER_TEMP"
-          ORT="$RUNNER_TEMP/onnxruntime-linux-x64-1.21.0"
-          cmake -S android/AntaliaMiniTts/app/src/main/cpp -B "$RUNNER_TEMP/pocket-host" -DCMAKE_BUILD_TYPE=Release -DPOCKET_ORT_ROOT="$ORT" -DPOCKET_ORT_LIB="$ORT/lib/libonnxruntime.so"
+          CPP=android/AntaliaMiniTts/app/src/main/cpp
+          ORT="$RUNNER_TEMP/ort-linux"
+          mkdir -p "$ORT/lib"
+          cp -r "$CPP/ort/include" "$ORT/include"
+          python3 - "$ORT/lib" <<'PY'
+          import pathlib,sys,onnxruntime
+          assert onnxruntime.__version__=="1.21.0"
+          capi=pathlib.Path(onnxruntime.__file__).parent/"capi"
+          libs=list(capi.glob("libonnxruntime.so.1.21.0"))
+          assert len(libs)==1, list(capi.iterdir())
+          dest=pathlib.Path(sys.argv[1])
+          for name in ("libonnxruntime.so","libonnxruntime.so.1","libonnxruntime.so.1.21.0"):
+              (dest/name).symlink_to(libs[0].resolve())
+          PY
+          export LD_LIBRARY_PATH="$ORT/lib:${LD_LIBRARY_PATH:-}"
+          cmake -S "$CPP" -B "$RUNNER_TEMP/pocket-host" -DCMAKE_BUILD_TYPE=Release -DPOCKET_ORT_ROOT="$ORT" -DPOCKET_ORT_LIB="$ORT/lib/libonnxruntime.so"
           cmake --build "$RUNNER_TEMP/pocket-host" --target pocket_smoke -j 2
           "$RUNNER_TEMP/pocket-host/pocket_smoke" android/AntaliaMiniTts/app/src/main/assets/pocket
 
