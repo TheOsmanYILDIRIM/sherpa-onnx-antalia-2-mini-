@@ -8,29 +8,35 @@ final class TtsVoiceRegistry {
         "female_4", "female_5", "male_3", "male_4", "male_5"
     };
 
+    static final String[] POCKET_IDS = {"male_1", "male_2", "male_3", "female_1", "female_2", "female_3"};
     private TtsVoiceRegistry() {}
+    static String pocketAndroidName(String id) { return "pocket-" + id + "-tr-TR"; }
+    static String pocketId(String name) { for (String id : POCKET_IDS) if (pocketAndroidName(id).equals(name)) return id; return null; }
+    static boolean isPocket(String name) { return pocketId(name) != null; }
 
     static String clarviaAndroidName(String id) {
         return "clarvia-" + id + "-tr-TR";
     }
 
     static String[] androidVoiceNames() {
-        String[] result = new String[1 + CLARVIA_IDS.length];
+        String[] result = new String[1 + CLARVIA_IDS.length + POCKET_IDS.length];
         result[0] = ANTALIA;
         for (int i = 0; i < CLARVIA_IDS.length; i++) result[i + 1] = clarviaAndroidName(CLARVIA_IDS[i]);
+        for (int i=0; i<POCKET_IDS.length; i++) result[1+CLARVIA_IDS.length+i]=pocketAndroidName(POCKET_IDS[i]);
         return result;
     }
 
     static String[] displayNames() {
-        String[] result = new String[1 + CLARVIA_IDS.length];
+        String[] result = new String[1 + CLARVIA_IDS.length + POCKET_IDS.length];
         result[0] = "Antalia-2 Mini";
         for (int i = 0; i < CLARVIA_IDS.length; i++) result[i + 1] = "Clarvia Tiny · " + CLARVIA_IDS[i];
+        for (int i=0; i<POCKET_IDS.length; i++) result[1+CLARVIA_IDS.length+i]="Pocket TTS TR · "+POCKET_IDS[i];
         return result;
     }
 
     static boolean isKnown(String name) {
         if (ANTALIA.equals(name)) return true;
-        return clarviaId(name) != null;
+        return clarviaId(name) != null || isPocket(name);
     }
 
     static boolean isClarvia(String name) {

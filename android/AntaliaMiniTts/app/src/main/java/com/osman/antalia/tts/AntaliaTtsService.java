@@ -41,7 +41,9 @@ public final class AntaliaTtsService extends TextToSpeechService {
                 String selected = TtsVoiceRegistry.resolve(null, configuredVoice());
                 AntaliaDiagnostics.event(this, "tts_prepare_begin",
                     "voice=" + selected + " steps=" + steps + " threads=" + threads);
-                if (TtsVoiceRegistry.isClarvia(selected)) {
+                if (TtsVoiceRegistry.isPocket(selected)) {
+                    PocketCore.shared(this).prepare(threads);
+                } else if (TtsVoiceRegistry.isClarvia(selected)) {
                     clarvia = ClarviaCore.shared(this);
                     clarvia.prepare(threads);
                 } else {
@@ -101,7 +103,8 @@ public final class AntaliaTtsService extends TextToSpeechService {
             : request.getCharSequenceText().toString();
         final String selectedVoice = TtsVoiceRegistry.resolve(request.getVoiceName(), configuredVoice());
         final boolean useClarvia = TtsVoiceRegistry.isClarvia(selectedVoice);
-        final int sampleRate = useClarvia ? ClarviaCore.RATE : AntaliaCore.RATE;
+        final boolean usePocket = TtsVoiceRegistry.isPocket(selectedVoice);
+        final int sampleRate = usePocket ? PocketCore.RATE : useClarvia ? ClarviaCore.RATE : AntaliaCore.RATE;
         final long gapMs = previousReturnNs == 0 ? -1
             : Math.max(0, (startNs - previousReturnNs) / 1_000_000);
         final boolean terminalPunctuation = speech.trim().matches("(?s).*[.!?…]$");
@@ -148,7 +151,7 @@ public final class AntaliaTtsService extends TextToSpeechService {
             final int requestPitch = request.getPitch();
             float requestedSpeed = speechRate > 0 ? speechRate / 100f : 1f;
             final float speed = Math.max(.35f, Math.min(3f,
-                useClarvia ? requestedSpeed : .95f * requestedSpeed));
+                (useClarvia || usePocket) ? requestedSpeed : .95f * requestedSpeed));
             final float pitchScale = Math.max(.5f, Math.min(2f,
                 requestPitch > 0 ? requestPitch / 100f : 1f));
 
@@ -199,7 +202,10 @@ public final class AntaliaTtsService extends TextToSpeechService {
             };
 
             String profile;
-            if (useClarvia) {
+            if (usePocket) {
+                PocketCore.shared(this).speak(speech,selectedVoice,speed,pitchScale,threads,stop,audio -> deliver.apply(audio));
+                profile=PocketCore.shared(this).lastProfile();
+            } else if (useClarvia) {
                 clarvia = ClarviaCore.shared(this);
                 clarvia.speak(speech, selectedVoice, speed,
                     TtsVoiceRegistry.pitchScaleToSemitones(pitchScale), 1f,

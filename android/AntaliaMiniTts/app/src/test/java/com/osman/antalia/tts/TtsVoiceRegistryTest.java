@@ -4,12 +4,19 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class TtsVoiceRegistryTest {
-    @Test public void exposesAntaliaAndTenClarviaVoices() {
+    @Test public void exposesAntaliaTenClarviaAndSixPocketVoices() {
         String[] names = TtsVoiceRegistry.androidVoiceNames();
-        assertEquals(11, names.length);
+        assertEquals(17, names.length);
         assertEquals("antalia-mini-tr-TR", names[0]);
         assertEquals("clarvia-male_1-tr-TR", names[1]);
         assertEquals("clarvia-male_5-tr-TR", names[10]);
+        assertEquals("pocket-male_1-tr-TR",names[11]);
+        assertEquals("pocket-female_3-tr-TR",names[16]);
+        assertEquals(names.length,TtsVoiceRegistry.displayNames().length);
+        assertTrue(TtsVoiceRegistry.isPocket(names[11]));
+        assertFalse(TtsVoiceRegistry.isClarvia(names[11]));
+        assertEquals("female_3",TtsVoiceRegistry.pocketId(names[16]));
+        assertEquals(names[16],TtsVoiceRegistry.resolve(null,names[16]));
     }
 
     @Test public void mapsClarviaVoiceToModelIndex() {

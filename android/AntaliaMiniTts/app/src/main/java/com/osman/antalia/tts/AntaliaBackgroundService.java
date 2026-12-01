@@ -136,7 +136,10 @@ public final class AntaliaBackgroundService extends Service {
                     .getInt("threads", 4);
                 AntaliaDiagnostics.event(this, "background_preload_begin",
                     "steps=" + steps + " threads=" + threads);
-                AntaliaCore.shared(this).prepare(steps, threads);
+                String voice = getSharedPreferences(PREFS,MODE_PRIVATE).getString(TtsVoiceRegistry.PREF_DEFAULT_VOICE,TtsVoiceRegistry.ANTALIA);
+                if (TtsVoiceRegistry.isPocket(voice)) PocketCore.shared(this).prepare(threads);
+                else if (TtsVoiceRegistry.isClarvia(voice)) ClarviaCore.shared(this).prepare(threads);
+                else AntaliaCore.shared(this).prepare(steps, threads);
                 AntaliaDiagnostics.event(this, "background_preload_done",
                     "steps=" + steps + " threads=" + threads);
             } catch (Exception e) {
@@ -243,7 +246,8 @@ public final class AntaliaBackgroundService extends Service {
         String voice = TtsVoiceRegistry.resolve(requestedVoice, configured);
         float pitch = Math.max(.5f, Math.min(2f, requestedPitch));
         boolean useClarvia = TtsVoiceRegistry.isClarvia(voice);
-        int sampleRate = useClarvia ? ClarviaCore.RATE : AntaliaCore.RATE;
+        boolean usePocket = TtsVoiceRegistry.isPocket(voice);
+        int sampleRate = usePocket ? PocketCore.RATE : useClarvia ? ClarviaCore.RATE : AntaliaCore.RATE;
         AntaliaDiagnostics.event(this, "background_read_begin",
             "chars=" + speech.length() + " voice=" + voice + " pitch=" + pitch
                 + " steps=" + steps + " threads=" + threads);
@@ -256,7 +260,7 @@ public final class AntaliaBackgroundService extends Service {
             try {
                 // Clarvia has native pitch control. Antalia has no pitch input, so its
                 // in-app preview uses AudioTrack's real-time pitch control.
-                out = newTrack(sampleRate, useClarvia ? 1f : pitch);
+                out = newTrack(sampleRate, (useClarvia || usePocket) ? 1f : pitch);
                 track = out;
                 final AudioTrack output = out;
                 ClarviaCore.AudioSink clarviaSink = audio -> {
@@ -275,7 +279,9 @@ public final class AntaliaBackgroundService extends Service {
                     }
                     return !token.get();
                 };
-                if (useClarvia) {
+                if (usePocket) {
+                    PocketCore.shared(this).speak(speech,voice,1f,pitch,threads,token,clarviaSink::deliver);
+                } else if (useClarvia) {
                     ClarviaCore.shared(this).speak(speech, voice, 1f,
                         TtsVoiceRegistry.pitchScaleToSemitones(pitch), 1f, threads, token, clarviaSink);
                 } else {

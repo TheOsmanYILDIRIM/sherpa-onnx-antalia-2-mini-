@@ -90,7 +90,7 @@ public final class MainActivity extends Activity {
         page.setPadding(dp(18),dp(14),dp(18),dp(20));
         scroll.addView(page);
         page.addView(title("Antalia-2 Mini 1.0.1",24));
-        page.addView(title("Çevrimdışı Türkçe seslendirme • Antalia 48 kHz + Clarvia 24 kHz • ARM64",14));
+        page.addView(title("Çevrimdışı Türkçe seslendirme • Antalia 48 kHz + Clarvia/Pocket 24 kHz • ARM64",14));
         input=new EditText(this);
         input.setSingleLine(false);
         input.setMinLines(4);
@@ -125,7 +125,7 @@ public final class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
         page.addView(voiceChoices);
-        page.addView(title("Novela/Moon+ gibi voice listesini kullanan okuyucularda Antalia ve 10 Clarvia sesi ayrı ayrı görünür. Voice seçmeyen okuyucular burada seçtiğiniz varsayılan sesi kullanır.",13));
+        page.addView(title("Novela/Moon+ gibi voice listesini kullanan okuyucularda Antalia, 10 Clarvia ve 6 Pocket TTS sesi ayrı ayrı görünür. Voice seçmeyen okuyucular burada seçtiğiniz varsayılan sesi kullanır.",13));
         page.addView(title("Pitch",20));
         pitchValue = title("",14);
         page.addView(pitchValue);
@@ -257,7 +257,10 @@ public final class MainActivity extends Activity {
         final int warmThreads = threads;
         worker.execute(() -> {
             try {
-                engine.prepare(warmSteps, warmThreads);
+                String voice = getSharedPreferences(PREFS,MODE_PRIVATE).getString(TtsVoiceRegistry.PREF_DEFAULT_VOICE,TtsVoiceRegistry.ANTALIA);
+                if (TtsVoiceRegistry.isPocket(voice)) PocketCore.shared(this).prepare(warmThreads);
+                else if (TtsVoiceRegistry.isClarvia(voice)) ClarviaCore.shared(this).prepare(warmThreads);
+                else engine.prepare(warmSteps, warmThreads);
                 message("Motor hazır. Seslendirmeye başlayabilirsiniz.");
             } catch (Exception e) {
                 message("Motor hazırlama hatası: " + e.getMessage());
