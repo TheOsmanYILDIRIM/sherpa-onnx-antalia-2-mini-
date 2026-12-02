@@ -74,6 +74,7 @@ final class PocketCore {
         java.util.concurrent.ArrayBlockingQueue<float[]> queue=new java.util.concurrent.ArrayBlockingQueue<>(4);
         java.util.concurrent.atomic.AtomicReference<Throwable> failure=new java.util.concurrent.atomic.AtomicReference<>();
         AtomicBoolean done=new AtomicBoolean(false), localStop=new AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicReference<String> nativeStats=new java.util.concurrent.atomic.AtomicReference<>("");
         Thread producer=new Thread(()->{
             try {
                 String error=nativeSpeak(handle,text.trim().getBytes(java.nio.charset.StandardCharsets.UTF_8),id+".wav",speed,pitch,localStop,audio->{
@@ -81,6 +82,7 @@ final class PocketCore {
                     catch(InterruptedException e){Thread.currentThread().interrupt();}
                     localStop.set(true);return false;
                 });
+                nativeStats.set(nativeProfile(handle));
                 if(error!=null&&!localStop.get())failure.set(new IOException(error));
             }catch(Throwable e){failure.set(e);}finally{done.set(true);}
         },"pocket-pcm-producer");
@@ -99,9 +101,10 @@ final class PocketCore {
         }
         if(!stop.get()&&failure.get()!=null)throw new IOException("Pocket synthesis failed",failure.get());
         if(!stop.get()&&frames[0]==0)throw new IOException("Pocket produced no PCM");
-        profile="pocket frames="+frames[0]+" elapsedMs="+(SystemClock.elapsedRealtime()-start);
+        profile=nativeStats.get()+" · PCM "+frames[0]+" · elapsed "+(SystemClock.elapsedRealtime()-start)+"ms";
     }
     private static native long nativeCreate(String modelDir,int threads);
     private static native void nativeDestroy(long handle);
+    private static native String nativeProfile(long handle);
     private static native String nativeSpeak(long handle,byte[] text,String voice,float speed,float pitch,AtomicBoolean stop,AudioSink sink);
 }

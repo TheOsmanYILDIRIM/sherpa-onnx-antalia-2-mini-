@@ -232,7 +232,7 @@ public final class MainActivity extends Activity {
             }
         });
         page.addView(title("Hız testi",23));
-        page.addView(title("8 ve 4 adımda, 1 ve 4 iş parçacığıyla ilk sese kadar süreyi ve toplam hızı ölçer. Test sırasında ekranı açık tutun.",14));
+        page.addView(title("Seçili ses motorunu ölçer: Antalia için 4/8 adım, Pocket ve Clarvia için 1/2/4 iş parçacığı. İlk PCM, toplam süre ve RTF. Test sırasında ekranı açık tutun.",14));
         testButton=new Button(this);testButton.setText("Hız testini başlat");
         shareButton=new Button(this);shareButton.setText("Sonuçları paylaş");shareButton.setEnabled(false);
         page.addView(testButton);
@@ -290,6 +290,7 @@ public final class MainActivity extends Activity {
     }
 
     private void stopPlayback() {
+        cancelled.set(true);
         // Preview AudioTrack belongs to the long-running service, not this Activity.
         try {
             startService(AntaliaBackgroundService.command(this,
@@ -370,10 +371,33 @@ public final class MainActivity extends Activity {
         busy(true);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         String sample="Merhaba, bugün hava güzel. Türkçe seslendirme hızını ölçüyoruz.";
+        final String voice=selectedVoiceName();
+        final boolean pocket=TtsVoiceRegistry.isPocket(voice), clarvia=TtsVoiceRegistry.isClarvia(voice);
         worker.execute(() -> {
-            StringBuilder report=new StringBuilder("Antalia-2 Mini 1.0.1 ARM64 hız testi\n");
+            StringBuilder report=new StringBuilder((pocket?"Pocket TTS TR INT8":clarvia?"Clarvia Tiny":"Antalia-2 Mini 1.0.1")+" ARM64 hız testi · "+voice+"\n");
             try {
-                for(int steps:new int[]{8,4})for(int n:new int[]{1,4}) {
+                if(pocket||clarvia){
+                    for(int n:new int[]{1,2,4}){
+                        if(cancelled.get())break;
+                        message("Test: "+voice+" · "+n+" iş parçacığı");
+                        PocketCore pc=pocket?PocketCore.shared(this):null;
+                        ClarviaCore cc=clarvia?ClarviaCore.shared(this):null;
+                        long init=SystemClock.elapsedRealtimeNanos();
+                        if(pocket)pc.prepare(n);else cc.prepare(n);
+                        double initSec=(SystemClock.elapsedRealtimeNanos()-init)/1e9;
+                        // Warm the selected speaker before timed synthesis.
+                        if(pocket)pc.speak("Merhaba.",voice,1f,1f,n,cancelled,audio->!cancelled.get());
+                        else cc.speak("Merhaba.",voice,1f,0f,1f,n,cancelled,audio->!cancelled.get());
+                        if(cancelled.get())break;
+                        final long start=SystemClock.elapsedRealtimeNanos();final long[] first={-1},samples={0};
+                        PocketCore.AudioSink sink=audio->{if(first[0]<0)first[0]=SystemClock.elapsedRealtimeNanos();samples[0]+=audio.length;return !cancelled.get();};
+                        if(pocket)pc.speak(sample,voice,1f,1f,n,cancelled,sink);
+                        else cc.speak(sample,voice,1f,0f,1f,n,cancelled,sink::deliver);
+                        double total=(SystemClock.elapsedRealtimeNanos()-start)/1e9,duration=samples[0]/24000.0;
+                        report.append(String.format(Locale.ROOT,"%d iş: ilk ses %.3f sn · toplam %.3f sn · RTF %.3f · hazırlık %.3f sn\n",n,first[0]<0?Double.NaN:(first[0]-start)/1e9,total,duration>0?total/duration:Double.NaN,initSec));
+                        report.append("    ").append(pocket?pc.lastProfile():cc.lastProfile()).append("\n");
+                    }
+                } else for(int steps:new int[]{8,4})for(int n:new int[]{1,4}) {
                     if(cancelled.get())break;
                     // Prepare before timing to measure real synthesis rather than repeatedly
                     // reopening all ONNX graphs during the same benchmark.

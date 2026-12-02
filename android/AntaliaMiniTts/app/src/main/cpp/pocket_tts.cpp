@@ -172,6 +172,7 @@ struct Config {
     int max_text_tokens = 50;
     bool verbose = false;
     bool voice_cache = true;
+    bool low_latency = false; // optimized mobile scheduling and adaptive PCM lead
 };
 
 struct AudioData {
@@ -1411,14 +1412,15 @@ public:
         int total = cfg_.num_threads ? cfg_.num_threads : std::max(2, cores / 2);
         // Balance threads so gen thread and decoder thread finish at roughly the same time.
         // AR is compute-dense per step; decoder has fewer but heavier calls.
-        int threads_dec = std::max(1, total / 2);
+        int threads_dec = cfg_.low_latency ? 1 : std::max(1, total / 2);
         int threads_ar = std::max(1, total - threads_dec);
         int threads_full = total;
         
-        auto make_opts = [](int threads) {
+        auto make_opts = [this](int threads) {
             Ort::SessionOptions opts;
             opts.SetIntraOpNumThreads(threads);
             opts.SetInterOpNumThreads(1);
+            if(cfg_.low_latency){opts.AddConfigEntry("session.intra_op.allow_spinning","0");opts.AddConfigEntry("session.inter_op.allow_spinning","0");}
             opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
             return opts;
         };
@@ -1428,10 +1430,11 @@ public:
         // so a single large allocation permanently inflates RSS.
         //   - mimi_encoder: processes up to 720k float samples on cache miss
         //   - mimi_decoder: reset per sentence during streaming
-        auto make_opts_no_arena = [](int threads) {
+        auto make_opts_no_arena = [this](int threads) {
             Ort::SessionOptions opts;
             opts.SetIntraOpNumThreads(threads);
             opts.SetInterOpNumThreads(1);
+            if(cfg_.low_latency){opts.AddConfigEntry("session.intra_op.allow_spinning","0");opts.AddConfigEntry("session.inter_op.allow_spinning","0");}
             opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
             opts.DisableMemPattern();
             opts.DisableCpuMemArena();
@@ -1441,7 +1444,9 @@ public:
         auto opts_full = make_opts(threads_full);
         auto opts_ar = make_opts(threads_ar);
         auto opts_enc = make_opts_no_arena(threads_full);
-        auto opts_dec = make_opts_no_arena(threads_dec);
+        auto opts_dec = cfg_.low_latency ? make_opts(threads_dec) : make_opts_no_arena(threads_dec);
+        // Bounded 8-frame decoder batches: retain arena allocations and reuse them.
+        if(cfg_.low_latency) opts_dec.DisableMemPattern();
         
         if (cfg_.verbose) {
             std::cout << "\n========== ONNX RUNTIME INFO ==========\n";
@@ -1625,6 +1630,16 @@ public:
     void stream(const std::string& text, const std::string& voice, StreamCallback cb, int max_frames = 500);
     void stream(const std::string& text, const Tensor& voice, StreamCallback cb, int max_frames = 500);
     std::function<bool()> stop_requested;
+    struct StreamStats { double voice_ms=0, conditioning_ms=0, ar_ms=0, decoder_ms=0; size_t latent_frames=0, early_chunks=0; };
+    StreamStats last_stream_stats;
+    std::string stream_profile() const {
+        const auto& p=last_stream_stats; std::ostringstream o;
+        o<<std::fixed<<std::setprecision(0)<<"voice "<<p.voice_ms<<"ms · conditioning "<<p.conditioning_ms<<"ms · AR+flow "<<p.ar_ms<<"ms · Mimi "<<p.decoder_ms<<"ms · frames "<<p.latent_frames<<" · early "<<p.early_chunks;
+        return o.str();
+    }
+    static bool can_start_pcm(double elapsed_ms,size_t samples) {
+        return samples>=size_t(24000*1.2) && elapsed_ms <= double(samples)*1000.0/24000*.65;
+    }
 #ifndef __ANDROID__
     std::vector<float> test_decode(const std::vector<float>& data, size_t batch) {
         dec_runner_->reinit(); std::vector<float> pcm;
@@ -2074,7 +2089,11 @@ AudioData PocketTTS::generate(const std::string& text, const Tensor& voice, int 
 }
 
 void PocketTTS::stream(const std::string& text, const std::string& voice, StreamCallback cb, int max_frames) {
-    stream(text, get_voice(voice), cb, max_frames);
+    last_stream_stats={};
+    const auto start=std::chrono::steady_clock::now();
+    const auto& embedding=get_voice(voice);
+    last_stream_stats.voice_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    stream(text, embedding, cb, max_frames);
 }
 
 void PocketTTS::stream(const std::string& text, const Tensor& voice, StreamCallback cb, int max_frames) {
@@ -2101,7 +2120,9 @@ void PocketTTS::stream(const std::string& text, const Tensor& voice, StreamCallb
                       << " (requested " << max_frames << ", token estimate "
                       << token_limited_frames << ")\n";
         }
+        const auto chunk_start=std::chrono::steady_clock::now();
         auto gen = make_gen(voice, text_tokens, effective_max_frames, eos_extra);
+        last_stream_stats.conditioning_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-chunk_start).count();
         dec_runner_->reinit(); // Turkish bundle requires initial boolean states true
         
         // Pipelined: generator thread produces latent frames into a queue,
@@ -2116,12 +2137,26 @@ void PocketTTS::stream(const std::string& text, const Tensor& voice, StreamCallb
         // Buffer each bounded text chunk before sending any PCM to the player.
         std::vector<float> phrase;
         phrase.reserve(size_t(effective_max_frames)*1920 + pause_samples);
+        bool started=false; size_t generated_samples=0; double ar_ms=0, dec_ms=0;
+        // Retain the final 5ms so that only actual text boundaries are faded.
+        auto emit=[&](bool final)->bool {
+            const size_t fade=std::min<size_t>(120,phrase.size()/2);
+            if(!started)for(size_t i=0;i<fade;++i)phrase[i]*=float(i)/float(fade);
+            if(final){for(size_t i=0;i<fade;++i)phrase[phrase.size()-1-i]*=float(i)/float(fade);if(chunks[si].sentence_end)phrase.insert(phrase.end(),silence.begin(),silence.end());}
+            const size_t n=final?phrase.size():(phrase.size()>120?phrase.size()-120:0);
+            if(n && !cb(phrase.data(),n))return false;
+            if(n){started=true;phrase.erase(phrase.begin(),phrase.begin()+n);}
+            return true;
+        };
         std::exception_ptr producer_error;
         std::thread gen_thread([&](){
             try{
                 while(gen.has_next()){
                     {std::unique_lock<std::mutex> lock(mtx);cv.wait(lock,[&]{return aborted||queue.size()<16;});if(aborted)break;}
-                    auto f=gen.next();if(f.numel()==0)break;
+                    auto ar_start=std::chrono::steady_clock::now();
+                    auto f=gen.next();
+                    ar_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-ar_start).count();
+                    if(f.numel()==0)break;
                     {std::lock_guard<std::mutex> lock(mtx);if(aborted)break;queue.push_back(std::move(f));}
                     cv.notify_all();
                 }
@@ -2132,7 +2167,7 @@ void PocketTTS::stream(const std::string& text, const Tensor& voice, StreamCallb
         try{
             while(true){
                 if(stop_requested&&stop_requested()){std::lock_guard<std::mutex> lock(mtx);aborted=true;break;}
-                const int want=12;std::vector<Tensor> batch;
+                const int want=cfg_.low_latency?8:12;std::vector<Tensor> batch;
                 {std::unique_lock<std::mutex> lock(mtx);
                  cv.wait_for(lock,std::chrono::milliseconds(30),[&]{return (int)queue.size()>=want||gen_done;});
                  if(queue.empty()&&gen_done)break;
@@ -2142,23 +2177,29 @@ void PocketTTS::stream(const std::string& text, const Tensor& voice, StreamCallb
                 cv.notify_all();if(batch.empty())continue;
                 auto lat=Tensor::concat(batch,1);std::vector<Ort::Value> inputs;
                 inputs.push_back(Ort::Value::CreateTensor<float>(dec_runner_->mem(),lat.ptr(),lat.numel(),lat.shape.data(),lat.shape.size()));
+                const auto dec_start=std::chrono::steady_clock::now();
                 auto outputs=dec_runner_->run(inputs);
+                dec_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-dec_start).count();
                 auto* pcm=outputs[0].GetTensorData<float>();
                 const size_t count=outputs[0].GetTensorTypeAndShapeInfo().GetElementCount();
                 if(count!=size_t(lat.shape[1])*1920) throw std::runtime_error("Pocket decoder sample count mismatch");
                 for(size_t i=0;i<count;++i) if(!std::isfinite(pcm[i])) throw std::runtime_error("Nonfinite Pocket PCM");
-                phrase.insert(phrase.end(),pcm,pcm+count);
+                phrase.insert(phrase.end(),pcm,pcm+count);generated_samples+=count;
+                // Fast synthesis can play with a >=1.2s lead; slow synthesis retains
+                // the entire text chunk, avoiding the mid-word starvation of R10.
+                const double elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-chunk_start).count();
+                if(cfg_.low_latency && (started || can_start_pcm(elapsed,generated_samples))){
+                    if(!started)++last_stream_stats.early_chunks;
+                    if(!emit(false)){std::lock_guard<std::mutex> lock(mtx);aborted=true;break;}
+                }
             }
         }catch(...){decoder_error=std::current_exception();std::lock_guard<std::mutex> lock(mtx);aborted=true;}
         cv.notify_all();gen_thread.join();
         if(decoder_error)std::rethrow_exception(decoder_error);
         if(producer_error)std::rethrow_exception(producer_error);
         if (aborted || (stop_requested && stop_requested())) return;
-        // Fade only at actual text chunk edges, never inside a word.
-        const size_t fade=std::min<size_t>(120,phrase.size()/2);
-        for(size_t i=0;i<fade;++i){float gain=float(i)/float(fade);phrase[i]*=gain;phrase[phrase.size()-1-i]*=gain;}
-        if(chunks[si].sentence_end) phrase.insert(phrase.end(),silence.begin(),silence.end());
-        if(!phrase.empty() && !cb(phrase.data(),phrase.size())) return;
+        last_stream_stats.ar_ms+=ar_ms;last_stream_stats.decoder_ms+=dec_ms;last_stream_stats.latent_frames+=generated_samples/1920;
+        if(!emit(true))return;
     }
 }
 
