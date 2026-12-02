@@ -127,7 +127,16 @@ jobs:
           python3 android/AntaliaMiniTts/prepare_pocket.py android/AntaliaMiniTts/app/src/main/assets/pocket
           CPP=android/AntaliaMiniTts/app/src/main/cpp
           mkdir -p "$CPP/ort/include"
-          curl --fail --location --retry 4 --retry-all-errors https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.21.0/onnxruntime-android-1.21.0.aar -o "$RUNNER_TEMP/ort-android.aar"
+          rel=com/microsoft/onnxruntime/onnxruntime-android/1.21.0/onnxruntime-android-1.21.0.aar
+          fetched=0
+          for repo in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2 https://repo1.maven.org/maven2; do
+            if curl --fail --location --retry 1 --retry-all-errors --connect-timeout 15 --max-time 180 "$repo/$rel" -o "$RUNNER_TEMP/ort-android.aar" && curl --fail --location --retry 1 --connect-timeout 15 --max-time 30 "$repo/$rel.sha1" -o "$RUNNER_TEMP/ort-android.sha1" && python3 -c 'import hashlib,pathlib,sys; p=pathlib.Path(sys.argv[1]); expected=pathlib.Path(sys.argv[2]).read_text().split()[0].lower(); assert hashlib.file_digest(p.open("rb"),"sha1").hexdigest()==expected' "$RUNNER_TEMP/ort-android.aar" "$RUNNER_TEMP/ort-android.sha1"; then
+              fetched=1
+              break
+            fi
+          done
+          test "$fetched" = 1
+          unzip -tq "$RUNNER_TEMP/ort-android.aar"
           unzip -p "$RUNNER_TEMP/ort-android.aar" jni/arm64-v8a/libonnxruntime.so > "$CPP/ort/libonnxruntime.so"
           unzip -q -j "$RUNNER_TEMP/ort-android.aar" 'headers/*.h' -d "$CPP/ort/include"
           test -s "$CPP/ort/include/onnxruntime_cxx_api.h"
