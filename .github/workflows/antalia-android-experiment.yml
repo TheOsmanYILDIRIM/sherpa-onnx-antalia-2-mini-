@@ -128,16 +128,33 @@ jobs:
           CPP=android/AntaliaMiniTts/app/src/main/cpp
           mkdir -p "$CPP/ort/include"
           rel=com/microsoft/onnxruntime/onnxruntime-android/1.21.0/onnxruntime-android-1.21.0.aar
-          fetched=0
+          # The mirrors can serve the AAR even when their checksum sidecar is absent.
+          # Require byte-identical copies from two Maven Central endpoints.
+          count=0
           for repo in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2 https://repo1.maven.org/maven2; do
-            if curl --fail --location --retry 1 --retry-all-errors --connect-timeout 15 --max-time 180 "$repo/$rel" -o "$RUNNER_TEMP/ort-android.aar" && curl --fail --location --retry 1 --connect-timeout 15 --max-time 30 "$repo/$rel.sha1" -o "$RUNNER_TEMP/ort-android.sha1" && python3 -c 'import hashlib,pathlib,sys; p=pathlib.Path(sys.argv[1]); expected=pathlib.Path(sys.argv[2]).read_text().split()[0].lower(); assert hashlib.file_digest(p.open("rb"),"sha1").hexdigest()==expected' "$RUNNER_TEMP/ort-android.aar" "$RUNNER_TEMP/ort-android.sha1"; then
-              fetched=1
-              break
+            if curl --fail --location --retry 1 --retry-all-errors --connect-timeout 15 --max-time 180 "$repo/$rel" -o "$RUNNER_TEMP/ort-candidate.aar" && unzip -tq "$RUNNER_TEMP/ort-candidate.aar"; then
+              if [[ "$count" == 0 ]]; then
+                cp "$RUNNER_TEMP/ort-candidate.aar" "$RUNNER_TEMP/ort-android.aar"
+                count=1
+              else
+                cmp "$RUNNER_TEMP/ort-candidate.aar" "$RUNNER_TEMP/ort-android.aar"
+                count=2
+                break
+              fi
             fi
           done
-          test "$fetched" = 1
-          unzip -tq "$RUNNER_TEMP/ort-android.aar"
+          test "$count" = 2
+          sha256sum "$RUNNER_TEMP/ort-android.aar"
           unzip -p "$RUNNER_TEMP/ort-android.aar" jni/arm64-v8a/libonnxruntime.so > "$CPP/ort/libonnxruntime.so"
+          unzip -p "$RUNNER_TEMP/antalia-last-good/app-debug.apk" lib/arm64-v8a/libonnxruntime.so > "$RUNNER_TEMP/ort-previous.so"
+          test -s "$RUNNER_TEMP/ort-previous.so"
+          # Also verify the ELF identity against the already SHA-256-pinned R9 APK.
+          old_id="$(readelf -n "$RUNNER_TEMP/ort-previous.so" | awk '/Build ID:/{print $3}')"
+          new_id="$(readelf -n "$CPP/ort/libonnxruntime.so" | awk '/Build ID:/{print $3}')"
+          if ! cmp -s "$RUNNER_TEMP/ort-previous.so" "$CPP/ort/libonnxruntime.so"; then
+            test -n "$old_id"
+            test "$old_id" = "$new_id"
+          fi
           unzip -q -j "$RUNNER_TEMP/ort-android.aar" 'headers/*.h' -d "$CPP/ort/include"
           test -s "$CPP/ort/include/onnxruntime_cxx_api.h"
 
